@@ -222,11 +222,15 @@ let dealsSortMode = 'discount';
 let dealsVisibleCount = 9;
 let lastDealsFilterKey = '';
 
-function computeBenchmarks() {
-  const benchmarkListings = currentListings.filter(item => item.available && safeExternalUrl(item.url)
+function suitableForBenchmark(item) {
+  return item.available && safeExternalUrl(item.url)
     && Number.isFinite(item.area) && item.area >= 15 && item.area <= 500
     && Number.isFinite(item.total_price) && item.total_price >= 200 && item.total_price <= 50000
-    && item.total_price / item.area >= 5 && item.total_price / item.area <= 300);
+    && item.total_price / item.area >= 5 && item.total_price / item.area <= 300;
+}
+
+function computeBenchmarks() {
+  const benchmarkListings = currentListings.filter(suitableForBenchmark);
   const byNeighborhood = new Map(), byCity = new Map();
   for (const item of benchmarkListings) {
     const value = item.total_price / item.area;
@@ -251,9 +255,10 @@ function enrichListing(item, benchmarks) {
   const neighborhoodValues = benchmarks.byNeighborhood.get(neighborhoodKey) || [];
   const cityMedian = cityValues.length >= 10 ? benchmarks.cityMedians.get(cityKey) : null;
   const neighborhoodMedian = neighborhoodValues.length >= 5 ? benchmarks.neighborhoodMedians.get(neighborhoodKey) : null;
-  const cityDiscount = costM2 && cityMedian ? 1 - costM2 / cityMedian : null;
-  const neighborhoodDiscount = costM2 && neighborhoodMedian ? 1 - costM2 / neighborhoodMedian : null;
-  const refMedian = neighborhoodMedian ?? cityMedian;
+  const comparable = suitableForBenchmark(item);
+  const cityDiscount = comparable && costM2 && cityMedian ? 1 - costM2 / cityMedian : null;
+  const neighborhoodDiscount = comparable && costM2 && neighborhoodMedian ? 1 - costM2 / neighborhoodMedian : null;
+  const refMedian = comparable ? (neighborhoodMedian ?? cityMedian) : null;
   const estimatedMonthlySaving = (costM2 && refMedian && costM2 < refMedian)
     ? Math.max(0, (refMedian - costM2) * item.area)
     : 0;
@@ -332,7 +337,7 @@ function renderDailyDeals(enrichedListings, filterKey) {
             <option value="total_asc"${dealsSortMode === 'total_asc' ? ' selected' : ''}>Menor custo total/mês</option>
             <option value="m2_asc"${dealsSortMode === 'm2_asc' ? ' selected' : ''}>Menor preço/m²</option>
             <option value="price_drop"${dealsSortMode === 'price_drop' ? ' selected' : ''}>Maior redução de preço</option>
-            <option value="newest"${dealsSortMode === 'newest' ? ' selected' : ''}>Mais recentes no ar</option>
+            <option value="newest"${dealsSortMode === 'newest' ? ' selected' : ''}>Mais recentes no levantamento</option>
           </select>
         </div>
       </div>
@@ -368,8 +373,8 @@ function renderDailyDeals(enrichedListings, filterKey) {
         <div class="daily-deal-details">
           ${costM2 ? `<span>${fmtBRL.format(costM2)}/m² total</span>` : ''}
           ${cityDiscount != null && cityDiscount > 0 ? `<span>${Math.round(cityDiscount * 100)}% abaixo da cidade</span>` : ''}
-          ${estimatedMonthlySaving >= 50 ? `<span>Economia ~${fmtBRL.format(estimatedMonthlySaving)}/mês</span>` : ''}
-          <span>${fmtNum.format(item.days_listed || 0)} dias no ar</span>
+          ${estimatedMonthlySaving >= 50 ? `<span>Diferença estimada ~${fmtBRL.format(estimatedMonthlySaving)}/mês</span>` : ''}
+          <span>${fmtNum.format(item.days_listed || 0)} dias acompanhados</span>
         </div>
         <div class="deal-card-actions">
           ${hasMapCoords ? `<button type="button" class="deal-map-btn" data-listing-id="${escapeHtml(item.id)}">Ver no mapa</button>` : ''}
@@ -378,7 +383,7 @@ function renderDailyDeals(enrichedListings, filterKey) {
       </article>`;
     }).join('')}</div>` : '<p class="daily-deals-empty">Nenhum imóvel encontrado com esses filtros. Tente ampliar o orçamento máximo ou limpar os filtros.</p>'}
     ${remaining > 0 ? `<div class="deals-more-wrap"><button type="button" id="dealsShowMore" class="deals-more-btn">Mostrar mais imóveis (+${fmtNum.format(Math.min(9, remaining))} de ${fmtNum.format(remaining)} restantes)</button></div>` : ''}
-    <p class="daily-deals-note">A comparação por bairro exige ao menos 5 imóveis do mesmo tipo no bairro e 10 na cidade. Confira conservação, localização exata e disponibilidade no anúncio.</p>`;
+    <p class="daily-deals-note">A comparação exige ao menos 5 imóveis do mesmo tipo no bairro e 10 na cidade; áreas ou valores por m² muito fora da faixa não recebem desconto estimado. A busca é uma amostra do QuintoAndar e pode deixar ofertas de fora. O total soma aluguel, condomínio e IPTU informados; confira outras taxas, localização e disponibilidade no anúncio.</p>`;
 
   const sortEl = document.getElementById('dailySort');
   if (sortEl) {
@@ -502,7 +507,7 @@ function dailySummary(rows, selectedDate, metric, currentContext=null) {
     : 'sem coleta';
   document.getElementById('stats').innerHTML = `
     ${currentContext ? `<div class="stat"><strong>${fmtNum.format(currentContext.plotted)}</strong>anúncios no mapa · dentro da faixa de preço</div><div class="stat"><strong>${currentContext.listings.length ? priceLabel(median(currentContext.listings.map(item => item[currentContext.field])), currentContext.field) : 'sem dado'}</strong>mediana dos anúncios na faixa · ${priceViews[currentContext.field].label}</div>` : ''}
-    ${currentContext ? `<div class="stat"><strong>${pct(trendPrevious)}</strong>mudança do mercado desde a coleta anterior${previousDate ? ` · ${localDateLabel(previousDate)}` : ''} · ${previousComparisons.length} bairros</div><div class="stat"><strong>${pct(trend30d)}</strong>mudança do mercado em 30 dias · ${trend30Up} bairros em alta, ${trend30Down} em queda, ${Math.max(0, trend30Rows.length - trend30Up - trend30Down)} estáveis</div><div class="stat"><strong>${pct(relativeToHistory)}</strong>diferença mediana para a média histórica de cada bairro · ${historicalComparison.length} comparáveis</div><div class="stat"><strong>${fmtNum.format(lowerCostNeighborhoods.length)}</strong>bairros abaixo da média histórica e da mediana da cidade</div><div class="stat"><strong>${historicalStart && historicalEnd ? `${localDateLabel(historicalStart)} a ${localDateLabel(historicalEnd)}` : 'sem histórico suficiente'}</strong>período usado para a média histórica · mínimo de 3 coletas e 5 anúncios por data</div><div class="stat"><strong>${medianDaysListed == null ? 'sem dado' : `${Math.round(medianDaysListed)} dias`}</strong>tempo mediano anunciado · ${reductionsObserved} ofertas com redução observada</div>` : ''}
+    ${currentContext ? `<div class="stat"><strong>${pct(trendPrevious)}</strong>mudança do mercado desde a coleta anterior${previousDate ? ` · ${localDateLabel(previousDate)}` : ''} · ${previousComparisons.length} bairros</div><div class="stat"><strong>${pct(trend30d)}</strong>mudança do mercado em 30 dias · ${trend30Up} bairros em alta, ${trend30Down} em queda, ${Math.max(0, trend30Rows.length - trend30Up - trend30Down)} estáveis</div><div class="stat"><strong>${pct(relativeToHistory)}</strong>diferença mediana para a média histórica de cada bairro · ${historicalComparison.length} comparáveis</div><div class="stat"><strong>${fmtNum.format(lowerCostNeighborhoods.length)}</strong>bairros abaixo da média histórica e da mediana da cidade</div><div class="stat"><strong>${historicalStart && historicalEnd ? `${localDateLabel(historicalStart)} a ${localDateLabel(historicalEnd)}` : 'sem histórico suficiente'}</strong>período usado para a média histórica · mínimo de 3 coletas e 5 anúncios por data</div><div class="stat"><strong>${medianDaysListed == null ? 'sem dado' : `${Math.round(medianDaysListed)} dias`}</strong>tempo mediano acompanhado · ${reductionsObserved} ofertas com redução observada</div>` : ''}
     <div class="stat"><strong>${fmtNum.format(totals.active)}</strong>anúncios ativos na data (sem aplicar a faixa de preço)</div>
     <div class="stat"><strong>${fmtNum.format(totals.new)}</strong>novos anúncios</div>
     <div class="stat"><strong>${fmtNum.format(totals.removed)}</strong>anúncios retirados</div>

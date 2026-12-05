@@ -52,6 +52,10 @@ As bases históricas ficam em `data/baseline/2021.json` e `2026.json`. Os snapsh
 
 O coletor mantém o histórico local em PostgreSQL e atualiza os JSONs públicos usados pelo site.
 
+O sitemap de anúncios do QuintoAndar pode ficar desatualizado. Para encontrar parte dos anúncios recentes, a coleta também consulta a primeira página pública de busca de Belo Horizonte, Contagem, Betim e Nova Lima. Os imóveis encontrados são acompanhados nas coletas seguintes, mesmo que deixem a primeira página de resultados. Essa descoberta é uma amostra: não garante acesso a todos os anúncios novos nem cobre todas as cidades da região metropolitana. Bloqueios de acesso continuam encerrando a coleta; erros temporários em páginas de anúncios recebem uma nova tentativa.
+
+O painel conta uma retirada quando um imóvel observado como disponível passa a ser informado como indisponível; a confirmação repetida nos dias seguintes não gera novas retiradas. Os dias indicam o tempo de acompanhamento pelo observatório, que pode ser menor que o tempo de publicação real. O total anunciado soma aluguel, condomínio e IPTU quando informados: outras taxas podem existir no anúncio original.
+
 ## Execução diária neste computador
 
 O agendamento roda às 03:00 no fuso horário do sistema (`America/Sao_Paulo`). A coleta pode levar até 4 horas antes de ser interrompida; o computador precisa permanecer ligado e conectado à internet. O PostgreSQL roda em um contêiner Docker local, limitado a `127.0.0.1`, com volume persistente.

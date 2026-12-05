@@ -101,12 +101,13 @@ def _public_listing(
 
 
 _PUBLIC_HEALTH_METRICS = (
-    "candidate_pages", "pages_attempted", "pages_fetched", "pages_not_found", "pages_unavailable", "pages_failed",
+    "candidate_pages", "pages_attempted", "pages_fetched", "pages_not_found", "pages_unavailable", "pages_failed", "pages_retried",
     "pages_unparsed", "records_parsed", "records_received", "records_found", "records_new",
     "records_updated", "records_missing", "duplicate_records_removed", "normalization_error_count",
     "normalization_success_fraction", "page_failure_fraction", "page_parse_success_fraction",
     "duration_seconds", "geocoding_cache_hits", "geocoding_cache_misses",
     "geocoding_cache_load_warning", "truncated",
+    "search_pages_attempted", "search_pages_failed", "search_pages_empty", "search_candidates",
 )
 
 
@@ -122,6 +123,8 @@ def _public_source_health(
     else:
         if int(metrics.get("pages_failed", 0) or 0):
             reasons.append("falhas parciais em páginas")
+        if int(metrics.get("search_pages_failed", 0) or 0) or int(metrics.get("search_pages_empty", 0) or 0):
+            reasons.append("busca de novos anúncios incompleta")
         if int(metrics.get("normalization_error_count", 0) or 0):
             reasons.append("registros não normalizados")
         if int(metrics.get("geocoding_cache_misses", 0) or 0):
@@ -305,11 +308,11 @@ def build_public_dataset(
             day = _date(row["observed_at"])
             bucket = daily_bucket(day, row.get("city"), row.get("neighborhood"))
             if not row["available"]:
-                bucket["removed"].add(key)
                 if previous_available is not None:
+                    bucket["removed"].add(key)
                     add_event(row, day, "removed", previous_available.get("rent_price"), None)
-                if first_seen is not None:
-                    bucket["days_to_removal"][key] = max(0, (day - _date(first_seen)).days)
+                    if first_seen is not None:
+                        bucket["days_to_removal"][key] = max(0, (day - _date(first_seen)).days)
                 previous_available = None
                 continue
             if first_seen is not None and _datetime(row["observed_at"]) == first_seen:

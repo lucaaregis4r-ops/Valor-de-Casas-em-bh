@@ -7,7 +7,7 @@ import signal
 from decimal import Decimal
 from pathlib import Path
 
-from .collectors.source_01 import QuintoAndarCollector
+from .collectors.source_01 import QuintoAndarCollector, SEARCH_URLS
 from .database import PostgresDatabase
 from .geocoding_cache import NeighborhoodGeocodingCache
 from .run_collection import run_collection
@@ -42,14 +42,16 @@ def main() -> None:
     geocoding_cache = NeighborhoodGeocodingCache(args.geocoding_cache)
     if geocoding_cache.load_warning:
         logging.warning("Cache de geocodificação ignorado: %s", geocoding_cache.load_warning)
-    collector = QuintoAndarCollector(
-        max_pages=args.max_pages,
-        delay_seconds=args.delay_seconds,
-        limit_sitemaps=args.limit_sitemaps,
-        max_duration_seconds=args.max_duration_seconds,
-        geocoding_cache=geocoding_cache,
-    )
     with PostgresDatabase.from_env() as database:
+        collector = QuintoAndarCollector(
+            max_pages=args.max_pages,
+            delay_seconds=args.delay_seconds,
+            limit_sitemaps=args.limit_sitemaps,
+            max_duration_seconds=args.max_duration_seconds,
+            geocoding_cache=geocoding_cache,
+            search_urls=SEARCH_URLS,
+            known_listing_urls=database.known_available_listing_urls(QuintoAndarCollector.source),
+        )
         summary = run_collection(
             collector,
             database,
