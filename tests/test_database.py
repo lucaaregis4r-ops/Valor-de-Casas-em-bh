@@ -138,6 +138,35 @@ class PostgresDatabasePersistenceTests(unittest.TestCase):
         self.assertEqual(dataset.neighborhood_daily[-1]["removed"], 1)
         self.assertEqual(dataset.listing_events[-1]["type"], "removed")
 
+        # The same 404 on the following day is an observation, not a new removal.
+        third_at = second_at + timedelta(days=1)
+        third_run = self.database.create_collection_run(CollectionRun(source="quintoandar", started_at=third_at))
+        repeated = PreparedCollection(
+            source="quintoandar", observed_at=third_at, records_received=0, snapshots=(),
+            normalization_errors=(), normalization_error_count=0, metrics={}, missing_source_listing_ids=("42",),
+        )
+        third_summary = persist_prepared_collection(repeated, self.database)
+        self.database.finish_collection_run(third_run, CollectionRun(
+            source="quintoandar", started_at=third_at, finished_at=third_at,
+            status=CollectionStatus.SUCCESS, records_missing=third_summary.records_missing,
+        ))
+        self.assertEqual(third_summary.records_missing, 0)
+        dataset = build_public_dataset(self.database.list_public_history(), self.database.list_collection_runs())
+        self.assertEqual([row["removed"] for row in dataset.neighborhood_daily], [0, 1, 0])
+        self.assertEqual(len([event for event in dataset.listing_events if event["type"] == "removed"]), 1)
+        self.assertEqual(self.database.known_available_listing_urls("quintoandar"), ())
+
+    def test_only_previously_available_validated_listings_are_tracked(self):
+        observed_at = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        listing = Listing(source="quintoandar", source_listing_id="42", canonical_url="https://example.test/imovel/42")
+        run_id = self.database.create_collection_run(CollectionRun(source="quintoandar", started_at=observed_at))
+        self.database.save_snapshot(listing, Observation(observed_at=observed_at, rent_price=1800))
+        self.database.finish_collection_run(run_id, CollectionRun(
+            source="quintoandar", started_at=observed_at, finished_at=observed_at,
+            status=CollectionStatus.SUCCESS, records_found=1,
+        ))
+        self.assertEqual(self.database.known_available_listing_urls("quintoandar"), (listing.canonical_url,))
+
     def test_batch_write_rolls_back_if_one_listing_fails(self):
         observed_at = datetime(2026, 10, 1, tzinfo=timezone.utc)
         snapshots = [

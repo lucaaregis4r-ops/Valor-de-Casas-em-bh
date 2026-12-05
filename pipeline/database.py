@@ -100,11 +100,19 @@ class PostgresDatabase:
                 listing_id = self.listing_id_for_source_listing_id(source, source_listing_id)
                 if listing_id is None:
                     continue
+                previous = self._fetchone(
+                    """SELECT o.available FROM observations o
+                       JOIN collection_runs r ON r.source = %s AND r.started_at = o.observed_at
+                       WHERE o.listing_id = %s AND r.status = 'success' AND o.observed_at < %s
+                       ORDER BY o.observed_at DESC, o.id DESC LIMIT 1""",
+                    (source, listing_id, observed_at),
+                )
                 self._upsert_observation(
                     listing_id,
                     Observation(observed_at=observed_at, available=False),
                 )
-                records_missing += 1
+                if previous is not None and bool(previous[0]):
+                    records_missing += 1
         return records_new, records_updated, records_missing
 
     def _save_snapshot_uncommitted(self, listing: Listing, observation: Observation) -> int:
@@ -179,6 +187,25 @@ class PostgresDatabase:
             (source,),
         )
         return int(row[0]) if row is not None else None
+
+    def known_available_listing_urls(self, source: str) -> tuple[str, ...]:
+        """Keep monitoring listings last seen available in a validated run."""
+        cursor = self.connection.cursor()
+        try:
+            cursor.execute(
+                """SELECT l.canonical_url FROM listings l
+                   WHERE l.source = %s AND l.canonical_url IS NOT NULL
+                     AND (SELECT o.available FROM observations o
+                          JOIN collection_runs r ON r.source = l.source
+                            AND r.started_at = o.observed_at
+                          WHERE o.listing_id = l.id AND r.status = 'success'
+                          ORDER BY o.observed_at DESC, o.id DESC LIMIT 1) = TRUE
+                   ORDER BY l.id""",
+                (source,),
+            )
+            return tuple(row[0] for row in cursor.fetchall())
+        finally:
+            cursor.close()
 
     def list_collection_runs(self) -> list[CollectionRun]:
         cursor = self.connection.cursor()

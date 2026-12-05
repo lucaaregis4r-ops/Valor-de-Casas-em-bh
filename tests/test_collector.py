@@ -30,6 +30,50 @@ def fixture_fetch(url):
 
 
 class QuintoAndarCollectorTests(unittest.TestCase):
+    def test_search_discovery_deduplicates_ids_and_keeps_previously_known_urls(self):
+        search = "https://www.quintoandar.com.br/alugar/imovel/belo-horizonte-mg-brasil"
+        new_url = LISTING_URL.replace("895532233", "895532234")
+        known_url = LISTING_URL.replace("895532233", "895532235")
+        calls = []
+        listing = (FIXTURE_DIR / "listing_prado.html").read_text(encoding="utf-8")
+
+        def fetch(url):
+            calls.append(url)
+            if url == search:
+                return (f'<a href="{new_url}?search_id=abc">novo</a>'
+                        f'<a href="{new_url}?search_id=outra">repetido</a>'
+                        '<a href="https://quintoandar.com.br.example.test/imovel/999/alugar/casa-belo-horizonte">externo</a>')
+            if url in (new_url, known_url):
+                return listing.replace("895532233", url.split("/imovel/")[1].split("/")[0])
+            return fixture_fetch(url)
+
+        collector = QuintoAndarCollector(
+            delay_seconds=0, fetch_text=fetch, search_urls=(search,),
+            known_listing_urls=(known_url, new_url),
+        )
+        with redirect_stdout(StringIO()):
+            records = collector.collect()
+
+        self.assertEqual({row["listing_id"] for row in records}, {"895532233", "895532234", "895532235"})
+        self.assertEqual(calls.count(new_url), 1)
+        self.assertEqual(calls.count(known_url), 1)
+        self.assertEqual(collector.metrics["search_candidates"], 1)
+        self.assertEqual(collector.metrics["candidate_pages"], 3)
+
+    def test_search_temporary_failure_is_reported_and_keeps_sitemap_results(self):
+        search = "https://www.quintoandar.com.br/alugar/imovel/belo-horizonte-mg-brasil"
+
+        def fetch(url):
+            if url == search:
+                raise HTTPError(url, 503, "temporariamente indisponível", None, None)
+            return fixture_fetch(url)
+
+        collector = QuintoAndarCollector(delay_seconds=0, fetch_text=fetch, search_urls=(search,))
+        with redirect_stdout(StringIO()):
+            records = collector.collect()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(collector.metrics["search_pages_failed"], 1)
+
     def test_ignores_sitemap_entries_named_after_rmbh_cities_outside_the_region(self):
         outside = (
             "https://www.quintoandar.com.br/imovel/895505063/alugar/"
@@ -127,6 +171,24 @@ class QuintoAndarCollectorTests(unittest.TestCase):
         self.assertEqual(collector.metrics["pages_attempted"], 2)
         self.assertEqual(collector.metrics["pages_failed"], 1)
         self.assertEqual(collector.metrics["records_parsed"], 1)
+
+    def test_transient_listing_error_is_retried_once(self):
+        attempts = []
+
+        def fetch(url):
+            if url == LISTING_URL:
+                attempts.append(url)
+                if len(attempts) == 1:
+                    raise HTTPError(url, 503, "temporariamente indisponível", None, None)
+            return fixture_fetch(url)
+
+        collector = QuintoAndarCollector(delay_seconds=0, fetch_text=fetch)
+        with redirect_stdout(StringIO()):
+            records = collector.collect()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(collector.metrics["pages_retried"], 1)
+        self.assertEqual(collector.metrics["pages_failed"], 0)
 
     def test_two_runs_keep_one_listing_and_add_two_observations(self):
         collector = QuintoAndarCollector(delay_seconds=0, fetch_text=fixture_fetch)

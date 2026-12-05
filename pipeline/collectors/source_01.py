@@ -7,8 +7,9 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import replace
+from html.parser import HTMLParser
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from ..geocoding_cache import NeighborhoodGeocodingCache
 from ..models import normalize_url
@@ -26,8 +27,13 @@ from scrape_imoveis_bh import (  # noqa: E402
 
 SITEMAP_URL = "https://www.quintoandar.com.br/sitemap-v2.xml"
 QUINTOANDAR_HOST = "quintoandar.com.br"
+SEARCH_URLS = tuple(
+    f"https://www.quintoandar.com.br/alugar/imovel/{city}-mg-brasil"
+    for city in ("belo-horizonte", "contagem", "betim", "nova-lima")
+)
 logger = logging.getLogger(__name__)
 _SOURCE_ID_IN_PATH = re.compile(r"/(?:imovel|imóvel)/([^/]+)", re.IGNORECASE)
+_RENTAL_PATH = re.compile(r"^/imovel/\d+/alugar/[^/]+/?$", re.IGNORECASE)
 _UNAVAILABLE_LISTING = re.compile(
     r"(?:"
     r"<caption\b[^>]*>\s*<p\b[^>]*>\s*<span\b[^>]*>\s*Esse imóvel está indisponível\b"
@@ -69,6 +75,26 @@ def _fetch_public_text(url: str, timeout: float = 25) -> str:
         return response.read().decode("utf-8", errors="replace")
 
 
+class _ListingLinks(HTMLParser):
+    """Read public listing links from the HTML of a search results page."""
+
+    def __init__(self, base_url: str):
+        super().__init__()
+        self.base_url = base_url
+        self.urls: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() != "a":
+            return
+        href = dict(attrs).get("href") or ""
+        parts = urlsplit(urljoin(self.base_url, href))
+        if (parts.scheme != "https" or not _is_quintoandar_url(parts.geturl())
+                or not _RENTAL_PATH.fullmatch(parts.path)):
+            return
+        # Search links carry tracking parameters; the listing path is sufficient.
+        self.urls.append(urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")))
+
+
 class QuintoAndarCollector(Collector):
     """Collect rental listings from the public QuintoAndar sitemap and JSON-LD."""
 
@@ -83,6 +109,8 @@ class QuintoAndarCollector(Collector):
         max_duration_seconds: float = 14400,
         fetch_text: Callable[[str], str] | None = None,
         geocoding_cache: NeighborhoodGeocodingCache | None = None,
+        search_urls: tuple[str, ...] = (),
+        known_listing_urls: tuple[str, ...] = (),
     ):
         if max_pages < 1:
             raise ValueError("max_pages precisa ser pelo menos 1")
@@ -98,6 +126,8 @@ class QuintoAndarCollector(Collector):
         self.max_duration_seconds = max_duration_seconds
         self.fetch_text = fetch_text or _fetch_public_text
         self.geocoding_cache = geocoding_cache
+        self.search_urls = search_urls
+        self.known_listing_urls = known_listing_urls
         self._requests_made = 0
         self._collection_started = 0.0
         self._metrics: dict[str, Any] = {}
@@ -129,6 +159,25 @@ class QuintoAndarCollector(Collector):
             raise CollectionDeadlineExceeded("tempo máximo da coleta excedido")
         return result
 
+    def _fetch_listing_with_retry(self, url: str) -> str:
+        """Retry one transient page error; never retry access blocks or 404s."""
+        for attempt in range(2):
+            try:
+                return self._fetch(url)
+            except urllib.error.HTTPError as error:
+                if error.code not in {408, 425} and not 500 <= error.code < 600:
+                    raise
+                if attempt:
+                    raise
+            except CollectionDeadlineExceeded:
+                raise
+            except (urllib.error.URLError, TimeoutError):
+                if attempt:
+                    raise
+            self._metrics["pages_retried"] += 1
+            logger.warning("Tentando novamente anúncio com erro temporário: %s", url)
+        raise AssertionError("tentativa de leitura não concluída")
+
     def collect(self) -> list[dict[str, Any]]:
         self._requests_made = 0
         self._collection_started = time.monotonic()
@@ -140,6 +189,7 @@ class QuintoAndarCollector(Collector):
             "pages_not_found": 0,
             "pages_unavailable": 0,
             "pages_failed": 0,
+            "pages_retried": 0,
             "pages_fetched": 0,
             "pages_unparsed": 0,
             "records_parsed": 0,
@@ -150,7 +200,61 @@ class QuintoAndarCollector(Collector):
                 self.geocoding_cache and self.geocoding_cache.load_warning
             ),
             "page_failure_samples": [],
+            "search_pages_attempted": 0,
+            "search_pages_failed": 0,
+            "search_pages_empty": 0,
+            "search_candidates": 0,
         }
+        candidates: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+
+        def add_candidate(url: str, lastmod: str = "") -> bool:
+            if not _is_quintoandar_url(url):
+                return False
+            parts = urlsplit(url)
+            if (not _RENTAL_PATH.fullmatch(parts.path) or not looks_like_rm_bh(url)):
+                return False
+            match = _SOURCE_ID_IN_PATH.search(parts.path)
+            if not match or match.group(1) in seen_ids:
+                return False
+            canonical = normalize_url(urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")))
+            if not canonical:
+                return False
+            seen_ids.add(match.group(1))
+            candidates.append({"loc": canonical, "lastmod": lastmod})
+            return True
+
+        # Current public search pages supplement the older sitemap. They are
+        # sampled, not a claim to have discovered every listing in the market.
+        for search_url in self.search_urls:
+            self._metrics["search_pages_attempted"] += 1
+            try:
+                page = self._fetch(search_url)
+            except urllib.error.HTTPError as error:
+                if error.code not in {408, 425} and not 500 <= error.code < 600:
+                    raise
+                self._metrics["search_pages_failed"] += 1
+                logger.warning("Busca pública indisponível em %s: %s", search_url, error)
+                continue
+            except CollectionDeadlineExceeded:
+                raise
+            except (urllib.error.URLError, TimeoutError) as error:
+                self._metrics["search_pages_failed"] += 1
+                logger.warning("Busca pública indisponível em %s: %s", search_url, error)
+                continue
+            parser = _ListingLinks(search_url)
+            parser.feed(page)
+            if not parser.urls:
+                self._metrics["search_pages_empty"] += 1
+            for url in parser.urls:
+                if add_candidate(url):
+                    self._metrics["search_candidates"] += 1
+
+        # Listings found on earlier searches stay monitored after falling off
+        # the first result page. Only previously accepted observations qualify.
+        for url in self.known_listing_urls:
+            add_candidate(url)
+
         index_entries = _sitemap_entries(self._fetch(SITEMAP_URL))
         sitemap_urls = [
             entry["loc"]
@@ -160,24 +264,12 @@ class QuintoAndarCollector(Collector):
         if self.limit_sitemaps is not None:
             sitemap_urls = sitemap_urls[: self.limit_sitemaps]
 
-        candidates: list[dict[str, str]] = []
-        seen_urls: set[str] = set()
         for sitemap_url in sitemap_urls:
             if not _is_quintoandar_url(sitemap_url):
                 raise ValueError(f"Sitemap fora do domínio QuintoAndar: {sitemap_url}")
             for entry in _sitemap_entries(self._fetch(sitemap_url)):
                 url = entry["loc"]
-                if not _is_quintoandar_url(url):
-                    continue
-                lower_url = url.lower()
-                if "/imovel/" not in lower_url or "/alugar/" not in lower_url:
-                    continue
-                if not looks_like_rm_bh(url):
-                    continue
-                canonical = normalize_url(url)
-                if canonical and canonical not in seen_urls:
-                    candidates.append({"loc": url, "lastmod": entry.get("lastmod", "")})
-                    seen_urls.add(canonical)
+                add_candidate(url, entry.get("lastmod", ""))
 
         self._metrics["candidate_pages"] = len(candidates)
         self._metrics["truncated"] = len(candidates) > self.max_pages
@@ -192,7 +284,7 @@ class QuintoAndarCollector(Collector):
             self._metrics["pages_attempted"] = attempted
             url = entry["loc"]
             try:
-                page = self._fetch(url)
+                page = self._fetch_listing_with_retry(url)
             except urllib.error.HTTPError as error:
                 # A removed ad is expected; access blocks and rate limits stop the run.
                 if error.code == 404:
