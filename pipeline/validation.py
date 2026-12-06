@@ -90,7 +90,7 @@ def validate_prepared_collection(
                 f"falhas parciais em {failure_fraction:.1%} das páginas de anúncios "
                 f"(limite: {policy.max_page_failure_fraction:.1%})"
             )
-    parsed = prepared.metrics.get("records_parsed")
+    parsed = prepared.metrics.get("pages_parsed", prepared.metrics.get("records_parsed"))
     successful_pages = max(0, fetchable_attempts - page_failures)
     if parsed is not None and successful_pages:
         parse_fraction = int(parsed) / successful_pages

@@ -17,7 +17,7 @@ def _run_metrics(collector: Collector, prepared, elapsed_seconds: float) -> dict
     denominator = eligible_page_attempts(metrics)
     metrics["page_failure_fraction"] = round(failed_pages / denominator, 6) if denominator else None
     fetched_pages = max(0, denominator - failed_pages)
-    parsed_pages = metrics.get("records_parsed")
+    parsed_pages = metrics.get("pages_parsed", metrics.get("records_parsed"))
     metrics["page_parse_success_fraction"] = (
         round(int(parsed_pages) / fetched_pages, 6)
         if parsed_pages is not None and fetched_pages else None

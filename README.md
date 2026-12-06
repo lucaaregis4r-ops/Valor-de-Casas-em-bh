@@ -52,7 +52,9 @@ As bases históricas ficam em `data/baseline/2021.json` e `2026.json`. Os snapsh
 
 O coletor mantém o histórico local em PostgreSQL e atualiza os JSONs públicos usados pelo site.
 
-O sitemap de anúncios do QuintoAndar pode ficar desatualizado. Para encontrar parte dos anúncios recentes, a coleta também consulta a primeira página pública de busca de Belo Horizonte, Contagem, Betim e Nova Lima. Os imóveis encontrados são acompanhados nas coletas seguintes, mesmo que deixem a primeira página de resultados. Essa descoberta é uma amostra: não garante acesso a todos os anúncios novos nem cobre todas as cidades da região metropolitana. Bloqueios de acesso continuam encerrando a coleta; erros temporários em páginas de anúncios recebem uma nova tentativa.
+O sitemap de anúncios do QuintoAndar pode ficar desatualizado. Para encontrar parte dos anúncios recentes, a coleta também consulta suas páginas públicas de busca em Belo Horizonte, Contagem, Betim e Nova Lima. Ela passou a consultar também as páginas de apartamentos para alugar do [ZAP Imóveis](https://www.zapimoveis.com.br/aluguel/apartamentos/mg+belo-horizonte/) e do [Chaves na Mão](https://www.chavesnamao.com.br/apartamentos-para-alugar/mg-belo-horizonte/). Os portais publicam os dados dos anúncios em JSON-LD; a coleta lê esses dados sem depender de API autenticada.
+
+Nos três portais, os anúncios encontrados na página pública de busca são acompanhados nas coletas seguintes, mesmo que deixem a primeira página. A descoberta continua sendo uma amostra e não representa todos os anúncios disponíveis no mercado. O filtro entre fontes só remove um anúncio da lista pública quando encontra o mesmo endereço completo, área e número de quartos compatíveis e preço pedido dentro de 12%; anúncios sem endereço completo permanecem separados para evitar juntar apartamentos diferentes do mesmo bairro ou prédio. A contagem removida fica em `meta.json` como `current_duplicates_removed`. Bloqueios de acesso não são contornados; erros temporários em páginas de anúncios recebem uma nova tentativa.
 
 O painel conta uma retirada quando um imóvel observado como disponível passa a ser informado como indisponível; a confirmação repetida nos dias seguintes não gera novas retiradas. Os dias indicam o tempo de acompanhamento pelo observatório, que pode ser menor que o tempo de publicação real. O total anunciado soma aluguel, condomínio e IPTU quando informados: outras taxas podem existir no anúncio original.
 
@@ -69,7 +71,7 @@ python3 -m venv .venv
 scripts/run_local_daily.sh
 ```
 
-O script aplica o esquema, coleta e valida anúncios, gera `data/public/*.json`, registra apenas esses artefatos e o cache geográfico no Git, e envia atualizações para `main`. O GitHub Pages publica o site a partir da branch `main`.
+O script aplica o esquema, coleta e valida anúncios do QuintoAndar, ZAP e Chaves na Mão, gera `data/public/*.json`, registra apenas esses artefatos e o cache geográfico no Git, e envia atualizações para `main`. O GitHub Pages publica o site a partir da branch `main`. Os portais complementares usam `PORTAL_DELAY_SECONDS`, `PORTAL_MAX_DURATION_SECONDS` e `PORTAL_MIN_RECORDS` para controlar intervalo, duração máxima por fonte e mínimo aceito.
 
 Para consultar o log do agendamento:
 

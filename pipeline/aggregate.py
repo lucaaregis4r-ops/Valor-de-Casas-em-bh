@@ -8,6 +8,7 @@ from statistics import mean, median
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from .deduplicate import deduplicate_public_listings
 from .models import CollectionRun, CollectionStatus
 
 
@@ -102,7 +103,7 @@ def _public_listing(
 
 _PUBLIC_HEALTH_METRICS = (
     "candidate_pages", "pages_attempted", "pages_fetched", "pages_not_found", "pages_unavailable", "pages_failed", "pages_retried",
-    "pages_unparsed", "records_parsed", "records_received", "records_found", "records_new",
+    "pages_unparsed", "pages_parsed", "records_parsed", "records_received", "records_found", "records_new",
     "records_updated", "records_missing", "duplicate_records_removed", "normalization_error_count",
     "normalization_success_fraction", "page_failure_fraction", "page_parse_success_fraction",
     "duration_seconds", "geocoding_cache_hits", "geocoding_cache_misses",
@@ -247,6 +248,7 @@ def build_public_dataset(
         for row in current_rows
         if _listing_key(row) in first_successful_seen
     ]
+    current, current_duplicates_removed = deduplicate_public_listings(current)
 
     daily_rows: dict[tuple[date, str | None, str | None], dict[str, Any]] = {}
 
@@ -289,11 +291,18 @@ def build_public_dataset(
             "source": row["source"],
             "source_listing_id": row.get("source_listing_id"),
             "title": row.get("title"),
+            "property_type": row.get("property_type"),
             "city": row.get("city"),
             "neighborhood": row.get("neighborhood"),
+            "address": row.get("address"),
             "lat": _number(row.get("latitude"), 7),
             "lon": _number(row.get("longitude"), 7),
             "location_precision": row.get("location_precision", "source"),
+            "area": _number(row.get("area_m2")),
+            "rooms": _number(row.get("bedrooms"), 1),
+            "bathrooms": _number(row.get("bathrooms"), 1),
+            "parking_spaces": _number(row.get("parking_spaces"), 1),
+            "price": _number(new_value if new_value is not None else old_value),
             "url": row.get("canonical_url"),
             "observed_at": _iso(row["observed_at"]),
             "old_price": _number(old_value),
@@ -338,11 +347,15 @@ def build_public_dataset(
         if previous is None or (run.started_at, run.id or 0) > (previous.started_at, previous.id or 0):
             latest_daily_run[key] = run
 
+    daily_snapshots: dict[date, list[dict[str, Any]]] = defaultdict(list)
     for (source, day), run in latest_daily_run.items():
         timestamp = _datetime(run.started_at)
-        snapshot_rows = [
+        daily_snapshots[day].extend(
             row for row in history_by_run.get((source, timestamp), ()) if row["available"]
-        ]
+        )
+
+    for day, snapshot_rows in daily_snapshots.items():
+        snapshot_rows, _ = deduplicate_public_listings(snapshot_rows)
         for row in snapshot_rows:
             bucket = daily_bucket(day, row.get("city"), row.get("neighborhood"))
             bucket["active"] += 1
@@ -428,6 +441,7 @@ def build_public_dataset(
         "generated_at": generated.isoformat(timespec="seconds"),
         "last_successful_update": _iso(latest_success.finished_at if latest_success else None),
         "active_listings": len(current),
+        "current_duplicates_removed": current_duplicates_removed,
         "sources_ok": sum(run.status is CollectionStatus.SUCCESS for run in latest_runs),
         "sources_failed": sum(run.status is CollectionStatus.FAILED for run in latest_runs),
         "sources_running": sum(run.status is CollectionStatus.RUNNING for run in latest_runs),
@@ -436,8 +450,9 @@ def build_public_dataset(
         "sources": source_health,
         "variation_definition": "Variação da mediana dos anúncios observados; a composição da oferta pode mudar.",
     }
+    listing_event_rows, _ = deduplicate_public_listings(events_by_key.values())
     listing_events = sorted(
-        events_by_key.values(),
+        listing_event_rows,
         key=lambda event: (event["date"], event["city"] or "", event["neighborhood"] or "", event["id"], event["type"]),
     )
     return PublicDataset(current=current, neighborhood_daily=daily, listing_events=listing_events, meta=meta)
